@@ -1,69 +1,64 @@
-/* 
+/*
  * (C) 2018 TekMonks. All rights reserved.
  * License: See enclosed LICENSE file.
- * 
+ *
  * Enforces rate policies. This one also indirectly ensures API has
  * the right key, as we enforce SLA policies based on keys.
+ *
+ * Each window is a ring of slots. Every slot remembers which time period
+ * its count belongs to, so a slot from an older period is reset when it
+ * is next used, and is left out of the sum. No timer is needed, and every
+ * key is reset correctly, however many keys there are.
  */
 const APPCONSTANTS = require(`${__dirname}/../constants.js`);
-const utils = require(`${CONSTANTS.LIBDIR}/utils.js`);
-
 
 const RATELIMIT_DISTM_KEY = "__org_monkshu_apiboss_ratelimits";
 const API_CALLCOUNTS_DISTM_KEY = "__org_monkshu_apiboss_callcounts";
-const CALL_MAP_TEMPLATE = {buckets:{
-    decisecondsBucket: _createIntArray(10),
-    secondsBucket: _createIntArray(60),
-    minutesBucket: _createIntArray(60),
-    hoursBucket: _createIntArray(24),
-    dayBucket: _createIntArray(31),
-    monthBucket: _createIntArray(12)
-}};
-
-let lastSecond, lastMinute, lastHour, lastDay, lastMonth;
+const WINDOWS = [   // limit name, label for errors, number of slots in the rolling window
+    {limit: "callsPerSecond", label: "second", slots: 10},  // 100 ms slots
+    {limit: "callsPerMinute", label: "minute", slots: 60},  // 1 second slots
+    {limit: "callsPerHour", label: "hour", slots: 60},      // 1 minute slots
+    {limit: "callsPerDay", label: "day", slots: 24},        // 1 hour slots
+    {limit: "callsPerMonth", label: "month", slots: 31},    // 1 day slots
+    {limit: "callsPerYear", label: "year", slots: 12}       // calendar month slots
+];
 
 function initSync(_apiregistry) {
     const conf = CLUSTER_MEMORY.get(RATELIMIT_DISTM_KEY) || require(`${APPCONSTANTS.CONF_DIR}/ratelimits.json`);
 	LOG.info(`Read Policy, Rate Limits: ${JSON.stringify(conf)}`);
     if (!CLUSTER_MEMORY.get(RATELIMIT_DISTM_KEY)) CLUSTER_MEMORY.set(RATELIMIT_DISTM_KEY, conf);
-
-    setInterval(_apiCountCleaner, 100);   // run our cleaner at 100ms intervals
 }
 
 function checkSecurity(apiregentry, url, req, headers, servObject, reason) {
     const apikeychecker = APIREGISTRY.getExtension("apikeychecker");
     if (!apikeychecker.checkSecurity(apiregentry, url, req, headers, servObject)) return false; // bad key
 
-    const {decisecondsBucket, secondsBucket, minutesBucket, hoursBucket, dayBucket, monthBucket} = _getCurrentTimeBuckets();
-    const keysExpected = apiregentry.query.keys ? (Array.isArray(apiregentry.query.keys) ? apiregentry.query.keys : [apiregentry.query.keys]) : [];
+    const keysExpected = apiregentry.query.keys ? ((Array.isArray(apiregentry.query.keys) ? apiregentry.query.keys : [apiregentry.query.keys])) : [];
     if (!keysExpected.length) return true;   // an API without keys can't have a ratelimit
 
     const key = apikeychecker.getIncomingAPIKey(headers);
 
-    const rateLimits = CLUSTER_MEMORY.get(RATELIMIT_DISTM_KEY)[key]; 
+    const rateLimits = CLUSTER_MEMORY.get(RATELIMIT_DISTM_KEY)[key];
     if (!rateLimits) return true; // no SLA for this API Key
 
-    const apiCallMap = _getAPICallMap(); if (!apiCallMap[key]) apiCallMap[key] = utils.clone(CALL_MAP_TEMPLATE);
-    const buckets = apiCallMap[key].buckets;
+    const periods = _getCurrentPeriods();
+    const apiCallMap = _getAPICallMap(); if (!apiCallMap[key]) apiCallMap[key] = _createCallMap();
+    const windows = apiCallMap[key].windows;
 
-    buckets.decisecondsBucket[decisecondsBucket] ++; buckets.secondsBucket[secondsBucket] ++;
-    buckets.minutesBucket[minutesBucket] ++; buckets.hoursBucket[hoursBucket] ++;
-    buckets.dayBucket[dayBucket] ++; buckets.monthBucket[monthBucket] ++;
+    for (let i = 0; i < WINDOWS.length; i++) {
+        const window = windows[i], slot = periods[i] % WINDOWS[i].slots;
+        if (window.periods[slot] != periods[i]) {window.periods[slot] = periods[i]; window.counts[slot] = 0;}  // slot is from an older period
+        window.counts[slot]++;
+    }
 
     CLUSTER_MEMORY.set(API_CALLCOUNTS_DISTM_KEY, apiCallMap);   // update the call counts cluster wide
 
-    if (rateLimits.callsPerSecond) if (_sumArray(buckets.decisecondsBucket) > rateLimits.callsPerSecond) 
-        {reason.reason = `Rate limit: Calls per second exceeded for key: ${key}`; reason.code = 429; return false;}
-    if (rateLimits.callsPerMinute) if (_sumArray(buckets.secondsBucket) > rateLimits.callsPerMinute)
-        {reason.reason = `Rate limit: Calls per minute exceeded for key: ${key}`; reason.code = 429; return false;}
-    if (rateLimits.callsPerHour) if (_sumArray(buckets.minutesBucket) > rateLimits.callsPerHour) 
-        {reason.reason = `Rate limit: Calls per hour exceeded for key: ${key}`; reason.code = 429; return false;}
-    if (rateLimits.callsPerDay) if (_sumArray(buckets.hoursBucket) > rateLimits.callsPerDay) 
-        {reason.reason = `Rate limit: Calls per day exceeded for key: ${key}`; reason.code = 429; return false;}
-    if (rateLimits.callsPerMonth) if (_sumArray(buckets.dayBucket) > rateLimits.callsPerMonth) 
-        {reason.reason = `Rate limit: Calls per month exceeded for key: ${key}`; reason.code = 429; return false;}
-    if (rateLimits.callsPerYear) if (_sumArray(buckets.monthBucket) > rateLimits.callsPerYear) 
-        {reason.reason = `Rate limit: Calls per year exceeded for key: ${key}`; reason.code = 429; return false;}
+    for (let i = 0; i < WINDOWS.length; i++) {
+        const limit = rateLimits[WINDOWS[i].limit];
+        if (limit && _sumWindow(windows[i], periods[i], WINDOWS[i].slots) > limit) {
+            reason.reason = `Rate limit: Calls per ${WINDOWS[i].label} exceeded for key: ${key}`; reason.code = 429; return false;
+        }
+    }
 
     return true;
 }
@@ -74,43 +69,26 @@ function _getAPICallMap() {
     return apiCallMap || {};
 }
 
-function _apiCountCleaner() {
-    const {decisecondsBucket, secondsBucket, minutesBucket, hoursBucket, dayBucket, monthBucket} = _getCurrentTimeBuckets();
+/** Returns the current period number for each window, in the order of WINDOWS */
+function _getCurrentPeriods() {
+    const now = Date.now(), date = new Date(now);
+    return [Math.floor(now/100), Math.floor(now/1000), Math.floor(now/60000), Math.floor(now/3600000),
+        Math.floor(now/86400000), date.getFullYear()*12 + date.getMonth()];
+}
 
-    const apiCallMap = _getAPICallMap();
-    for (const apiKey of Object.keys(apiCallMap)) {
-        const buckets = apiCallMap[apiKey].buckets;
-        buckets.decisecondsBucket[decisecondsBucket] = 0;
-        if (lastSecond != secondsBucket) {buckets.secondsBucket[secondsBucket] = 0; lastSecond = secondsBucket;};
-        if (lastMinute != minutesBucket) {buckets.minutesBucket[minutesBucket] = 0; lastMinute = minutesBucket;};
-        if (lastHour != hoursBucket) {buckets.hoursBucket[hoursBucket] = 0; lastHour = hoursBucket;};
-        if (lastDay != dayBucket) {buckets.dayBucket[dayBucket] = 0; lastDay = dayBucket;};
-        if (lastMonth != monthBucket) {buckets.monthBucket[monthBucket] = 0; lastMonth = monthBucket;};
+function _createCallMap() {
+    const windows = [];
+    for (const windowDef of WINDOWS) {
+        const counts = [], periods = [];
+        for (let i = 0; i < windowDef.slots; i++) {counts[i] = 0; periods[i] = -1;}
+        windows.push({counts, periods});
     }
+    return {windows};
 }
 
-function _getCurrentTimeBuckets() {
-    const time = new Date();
-    const decisecondsBucket = ~~(time.getMilliseconds()/100);
-    const secondsBucket = time.getSeconds();
-    const minutesBucket = time.getMinutes();
-    const hoursBucket = time.getHours();
-    const dayBucket = time.getDate()-1;
-    const monthBucket = time.getMonth();
-
-    return {decisecondsBucket, secondsBucket, minutesBucket, hoursBucket, dayBucket, monthBucket}
-}
-
-function _createIntArray(size) {
-    const array = [];
-    for (let i = 0; i < size; i++) array[i] = 0;
-
-    return array;
-}
-
-function _sumArray(array) {
-    let sum = 0; 
-    for (let i = 0; i < array.length; i++) sum += array[i];
+function _sumWindow(window, currentPeriod, slots) {
+    let sum = 0;
+    for (let i = 0; i < slots; i++) if (window.periods[i] > currentPeriod - slots) sum += window.counts[i];
     return sum;
 }
 
