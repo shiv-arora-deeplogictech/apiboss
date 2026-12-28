@@ -4,13 +4,12 @@
  *
  * Checks the payload of the APIs APIBoss proxies, before it reaches the backend.
  *  1. SQL injection - every key and value in the body, and the URL query.
- *  2. Schema - the body must match the input schema in conf/inputoutput.json. Fields which
- *     are not in the schema are rejected, unless additionalProperties is true. An object with
- *     no properties defined accepts anything. Keywords supported: type, properties, required,
- *     additionalProperties and items.
+ *  2. Schema - the body must match the input schema in conf/inputoutput.json. See
+ *     lib/schemavalidator.js for what is supported.
  */
 const fs = require("fs");
 const APPCONSTANTS = require(`${__dirname}/../constants.js`);
+const schemavalidator = require(`${__dirname}/../schemavalidator.js`);
 
 const INPUTOUTPUT_DISTM_KEY = "__org_monkshu_apiboss_inputoutput";
 
@@ -51,9 +50,10 @@ function checkSecurity(apiregentry, url, req, _headers, _servObject, reason) {
         if (sqlInjection) return reject(`SQL injection blocked, found in: ${JSON.stringify(sqlInjection.substring(0, 200))}`);
 
         if (apiregentry.query.notRESTAPI) return true;  // the schemas describe JSON only
-        const schema = CLUSTER_MEMORY.get(INPUTOUTPUT_DISTM_KEY)?.[APIREGISTRY.getAPIConf(url).route]
-            ?.inputdata?.requestBody?.content?.["application/json"]?.schema;
-        const schemaError = schema && findSchemaError(schema, body === undefined ? {} : body, "body", apiregentry.query.get);
+        const inputdata = CLUSTER_MEMORY.get(INPUTOUTPUT_DISTM_KEY)?.[APIREGISTRY.getAPIConf(url).route]?.inputdata;
+        if (schemavalidator.getBodySchema(inputdata) === undefined) return true;
+        const isURLQuery = apiregentry.query.get?.toLowerCase() == "true";
+        const schemaError = schemavalidator.findSchemaError(inputdata, body === undefined ? {} : body, isURLQuery);
         return schemaError ? reject(`Schema check failed, ${schemaError}`) : true;
     } catch (err) { return reject(`Payload check failed, ${err}`); }    // eg nested too deep, never let it through
 }
@@ -90,24 +90,4 @@ function _normalize(text) {
     return [...parts, sql].join(" ").replace(/\*\//g, " ").replace(/[\s\0]+/g, " ");
 }
 
-/** @return The first mismatch between the value and the schema. Undefined if the value matches. */
-function findSchemaError(schema, value, path, isURLQuery) {
-    const type = Array.isArray(value) ? "array" : value === null ? "null" : typeof value;
-    const typeMatches = !schema.type || schema.type == type || (schema.type == "integer" && Number.isInteger(value)) ||
-        (isURLQuery && schema.type == "string" && ["number", "boolean"].includes(type));    // name=123 is decoded as a number
-    if (!typeMatches) return `${path} must be ${schema.type}, got ${type}`;
-
-    if (type == "array" && schema.items) for (const [i, item] of value.entries()) {
-        const error = findSchemaError(schema.items, item, `${path}[${i}]`, isURLQuery); if (error) return error; }
-
-    if (type == "object") {
-        const properties = schema.properties || {}, allowsAny = schema.additionalProperties ?? !Object.keys(properties).length;
-        for (const key of schema.required || []) if (!Object.hasOwn(value, key)) return `${path}.${key} is required`;
-        for (const key of Object.keys(value)) {
-            if (!Object.hasOwn(properties, key)) { if (allowsAny) continue; else return `${path}.${key} is not in the schema`; }
-            const error = findSchemaError(properties[key], value[key], `${path}.${key}`, isURLQuery); if (error) return error;
-        }
-    }
-}
-
-module.exports = {initSync, checkSecurity, findSQLInjection, findSchemaError};
+module.exports = {initSync, checkSecurity, findSQLInjection};
