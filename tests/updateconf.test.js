@@ -44,3 +44,11 @@ test("one schema which isn't valid stops the whole update", async () => {
         assert.deepStrictEqual([saved, published], [{}, {}]);
     }
 });
+
+test("a REST API needs a schema, unless it opts out", async () => {
+    const {result, reason, published} = await update({}, {"/a": {}});
+    assert.strictEqual(result, false); assert.match(reason, /\/a has no input schema/); assert.deepStrictEqual(published, {});
+
+    const optedOut = await update({}, {"/a": {noSchema: "YES"}, "/soap": {isrestapi: "NO"}});
+    assert.ok(optedOut.result); assert.match(optedOut.published["/a"], /noSchema=true&/); assert.doesNotMatch(optedOut.published["/soap"], /noSchema/);
+});

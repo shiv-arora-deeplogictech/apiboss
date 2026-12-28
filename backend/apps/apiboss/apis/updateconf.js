@@ -40,6 +40,11 @@ function _findSchemaProblem(req) {
         const error = schemavalidator.findErrorInSchema(inputdata);
         if (error) return `the input schema of ${path} is not valid: ${error}`;
     }
+    for (const [path, api] of Object.entries(req[2]?.apiregistrydata || {})) {
+        if (api.isrestapi !== "YES" || api.noSchema == "YES") continue;
+        const {inputdata} = req[1]?.inputoutput?.[path] || CLUSTER_MEMORY.get(INPUTOUTPUT_DISTM_KEY)?.[path] || {};
+        if (schemavalidator.getBodySchema(inputdata) === undefined) return `${path} has no input schema. Add one, or set noSchema to YES to run it without one`;
+    }
 }
 
 async function updateCluster(apiregkey,key,value,regFile) {
@@ -119,6 +124,7 @@ async function _writeApiRegistry (req) {
     for(let key in req[2].apiregistrydata) {
         let value = '?';
         if(req[2].apiregistrydata[key].isrestapi !== "YES") value+= `&notRESTAPI=true`
+        if(req[2].apiregistrydata[key].noSchema == "YES") value+= `&noSchema=true`
         if(req[2].apiregistrydata[key].needsToken == "YES") value+= `&needsToken=${req[2].apiregistrydata[key].jwtsubject}`
         if(req[2].apiregistrydata[key].needsBasicAuth !== "NO") value+= `&needsBasicAuth=true`
         if(req[2].apiregistrydata[key].addsToken !== "NO") value+= `&addsToken=sub:${req[2].apiregistrydata[key].tokensubject}`
