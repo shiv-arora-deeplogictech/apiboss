@@ -1,4 +1,5 @@
 {
     "apibossHttpBasicAuth": 59,
-    "apibossRateEnforcer": 60
+    "apibossRateEnforcer": 60,
+    "apibossPayloadChecker": 61
 }

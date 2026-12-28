@@ -8,6 +8,7 @@
  const publish = require(`${__dirname}/publish.js`);
  const RATELIMIT_DISTM_KEY = "__org_monkshu_apiboss_ratelimits";
  const HTTPAUTH_DISTM_KEY = "__org_monkshu_apiboss_httpauths";
+ const INPUTOUTPUT_DISTM_KEY = "__org_monkshu_apiboss_inputoutput";
  const API_REG_DISTM_KEY = "__org_monkshu_apiregistry_key";
  const apiregistry = require(`${CONSTANTS.LIBDIR}/apiregistry.js`);
 
@@ -90,15 +91,13 @@ async function _writeHttpBasiAuth(req) {
 }
 
 async function _writeInputOutput(req){
-    let file = await fs.promises.readFile(`${APPCONSTANTS.CONF_DIR}/inputoutput.json`);
-    let data = JSON.parse(file);
     for(let key in req[1].inputoutput) {
-        data[key] = {
+        const value = {
             "inputdata" : req[1].inputoutput[key].inputdata,
             "outputdata" : req[1].inputoutput[key].outputdata
         }
+        await updateCluster(INPUTOUTPUT_DISTM_KEY, key, value, `${APPCONSTANTS.CONF_DIR}/inputoutput.json`);
     }
-    await fs.promises.writeFile(`${APPCONSTANTS.CONF_DIR}/inputoutput.json`, JSON.stringify(data, null, 4));
 }
 
 async function _writeApiRegistry (req) {
