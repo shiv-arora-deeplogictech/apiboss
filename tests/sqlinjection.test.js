@@ -3,7 +3,7 @@
  * License: See enclosed LICENSE file.
  */
 const test = require("node:test"), assert = require("node:assert");
-const {check} = require("./payloadchecker.testutils.js");
+const {check, init} = require("./payloadchecker.testutils.js");
 
 const blocks = (data, field, options) => {
     const {allowed, code, reason} = check(data, {entry: "noSchema=true", ...options}); assert.ok(!allowed, `${data?.toString()} ${JSON.stringify(data)} was allowed`);
@@ -60,4 +60,32 @@ test("large and odd input", () => {
     for (const text of ["a", "'", "(", "/*", "1 or ", "; grant all ", "<", "<a>", "&#", "a=", "\0", "\ud800"].map(part => part.repeat(size / part.length))) {
         check({text}, {entry: "noSchema=true"}); check(Buffer.from(text), SOAP); }
     assert.ok(Date.now() - start < 20000, `took ${Date.now() - start} ms`); blocks({a: `${"a".repeat(size)}' or 1=1--`}, "body.a");
+});
+
+test("log and off modes, for all APIs or one", t => {
+    t.after(() => init()); const attack = {a: "1 or 1=1"}, options = {entry: "noSchema=true"};
+    const getWarnings = conf => {init({sqlInjection: conf}); const {allowed, logs} = check(attack, options); assert.ok(allowed); return logs;};
+
+    const logs = getWarnings({mode: "log"}); assert.strictEqual(logs.length, 1); assert.match(logs[0], /^warn: SQL injection found in "body.a", rule 1&1, API \/test/);
+    assert.ok(!logs[0].includes(attack.a), "the text was logged");
+    assert.deepStrictEqual(getWarnings({mode: "off"}), []); assert.deepStrictEqual(getWarnings({mode: "block", apis: {"/test": {mode: "off"}}}), []);
+    assert.strictEqual(getWarnings({mode: "block", apis: {"/test": {mode: "log"}}}).length, 1);
+
+    init({sqlInjection: {mode: "log", apis: {"/test": {mode: "block"}}}}); blocks(attack);
+    init({sqlInjection: {mode: "log"}}); assert.ok(!check(attack).allowed, "log mode must not turn off the schema check");
+});
+
+test("fields which are not checked", t => {
+    t.after(() => init()); const except = (...exceptFields) => init({sqlInjection: {mode: "block", apis: {"/test": {exceptFields}}}}), attack = "1 or 1=1";
+    except("body.note", "body.items[].sql", "query.q");
+    allows({note: attack}); allows({note: {deep: [attack]}}); allows({items: [{sql: attack}]}); allows({}, {search: "?q=1+or+1=1"});
+    blocks({note: attack, other: attack}, "body.other"); blocks({notes: attack}, "body.notes"); blocks({items: [{a: attack}]}); blocks({[attack]: 1}, "body");
+    blocks({}, "query.id", {search: "?q=1&id=1+or+1=1"});
+    allows({q: attack}, {entry: "noSchema=true&get=true", search: "?q=1+or+1=1"}); allows(Buffer.from("note=1+or+1%3D1"), SOAP); allows(Buffer.from(`<note>${attack}</note>`), SOAP);
+});
+
+test("a mistake in the conf doesn't turn the check off", t => {
+    t.after(() => init());
+    for (const conf of ["{", "null", {}, {sqlInjection: {mode: "blok"}}, {sqlInjection: {mode: "log", apis: {"/test": {mode: "of"}}}}]) {
+        assert.ok(init(conf).some(log => log.startsWith("error"))); blocks({a: "1 or 1=1"}, "body.a"); }
 });

@@ -3,7 +3,7 @@
  * License: See enclosed LICENSE file.
  */
 const test = require("node:test"), assert = require("node:assert");
-const {check, checker, withSchema} = require("./payloadchecker.testutils.js");
+const {check, init, withSchema} = require("./payloadchecker.testutils.js");
 
 const accepts = (inputdata, body, options) => {
     const result = check(body, {inputdata, ...options}); assert.ok(result.allowed, `${JSON.stringify(body)} was rejected: ${result.reason}`); }
@@ -111,8 +111,7 @@ test("a REST API needs a schema, unless it opts out", () => {
 });
 
 test("APIs without a schema are logged at startup", () => {
-    const before = LOG.warn, warnings = []; LOG.warn = message => warnings.push(message);
-    checker.initSync({"/none": "/apis/restproxy.js?keys=a&url=b", "/optout": "/apis/restproxy.js?noSchema=true&url=b",
-        "/soap": "/apis/httpproxy.js?notRESTAPI=true&url=b", "/local": "/apis/echo.js?keys=a", "/noquery": "/apis/echo.js"});
-    LOG.warn = before; assert.strictEqual(warnings.length, 1); assert.match(warnings[0], /API \/none has no input schema/);
+    const warnings = init(undefined, {"/none": "/apis/restproxy.js?keys=a&url=b", "/optout": "/apis/restproxy.js?noSchema=true&url=b",
+        "/soap": "/apis/httpproxy.js?notRESTAPI=true&url=b", "/local": "/apis/echo.js?keys=a", "/noquery": "/apis/echo.js"}).filter(log => log.startsWith("warn"));
+    assert.strictEqual(warnings.length, 1); assert.match(warnings[0], /API \/none has no input schema/);
 });

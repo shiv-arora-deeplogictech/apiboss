@@ -1,0 +1,6 @@
+{
+    "sqlInjection": {
+        "mode": "log",
+        "apis": {}
+    }
+}

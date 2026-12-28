@@ -29,19 +29,23 @@ let libinjection;
  * Finds SQL injection in all the keys and values of the given data.
  * @param data The data, eg a decoded JSON body
  * @param field The name of the data, eg body
+ * @param exceptFields Optional: The fields to skip, including everything inside them, eg ["body.items[].note"]
  * @return The first one found, as {field, rule}, eg {field: "body.items[].name", rule: "s&1c"}. Undefined if none. The rule
  *         is libinjection's fingerprint, or the name of the extra rule.
  */
-const findSQLInjection = (data, field) => _findFirst(_getTexts(data, field));
+const findSQLInjection = (data, field, exceptFields) => _findFirst(_getTexts(data, field), exceptFields);
 
 /** Same as findSQLInjection, for a body which is not decoded. It can be JSON, XML, a form, multipart or plain text. */
-function findSQLInjectionInText(text, field) {
-    let json; try {json = JSON.parse(text);} catch (err) {return _findFirst(_splitText(text, field));}
-    return findSQLInjection(json, field) || _findFirst(_getRepeatedJSON(text, json, field));
+function findSQLInjectionInText(text, field, exceptFields) {
+    let json; try {json = JSON.parse(text);} catch (err) {return _findFirst(_splitText(text, field), exceptFields);}
+    return findSQLInjection(json, field, exceptFields) || _findFirst(_getRepeatedJSON(text, json, field), exceptFields);
 }
 
-function _findFirst(texts) {
-    for (const [field, text] of texts) {const rule = _findRule(text); if (rule) return {field, rule};}
+function _findFirst(texts, exceptFields = []) {
+    for (const [field, text] of texts) {
+        if (exceptFields.some(except => field == except || field.startsWith(`${except}.`) || field.startsWith(`${except}[]`))) continue;
+        const rule = _findRule(text); if (rule) return {field, rule};
+    }
 }
 
 function* _getTexts(data, field) {
