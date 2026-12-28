@@ -1,2 +1,5 @@
 #SQLite DB not to be checked in
 *.db
+
+#NPMs are installed by install/install.sh
+node_modules/
