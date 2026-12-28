@@ -3,7 +3,7 @@
  * License: See enclosed LICENSE file.
  *
  * Checks the payload of the APIs APIBoss proxies, before it reaches the backend.
- *  1. SQL injection - every key and value in the body, and the URL query.
+ *  1. SQL injection - every key and value in the body, and the URL query. See lib/sqlinjection.js.
  *  2. Schema - the body must match the input schema in conf/inputoutput.json. See
  *     lib/schemavalidator.js for what is supported. Every REST API needs a schema. To run one
  *     without it, add noSchema=true to its registry entry.
@@ -11,30 +11,11 @@
 const fs = require("fs");
 const querystring = require("querystring");
 const APPCONSTANTS = require(`${__dirname}/../constants.js`);
+const sqlinjection = require(`${__dirname}/../sqlinjection.js`);
 const schemavalidator = require(`${__dirname}/../schemavalidator.js`);
 
 const INPUTOUTPUT_DISTM_KEY = "__org_monkshu_apiboss_inputoutput";
 const ADD_SCHEMA = "Add a schema with updateconf, or noSchema=true to its registry entry.";
-
-// ponytail: pattern based, so it can miss exotic payloads or flag text which quotes real SQL. The backend
-// must still use parameterized queries. Move to a real SQL tokenizer (eg libinjection) if this isn't enough.
-const SQL_INJECTION_PATTERNS = [
-    /['"`][\s)]*(?:(?:or|and|xor)\b|\|\||&&)[\s(]*(?:not\b[\s(]*)?['"`]?[\w.]+['"`]?\s*(?:[=<>]|!=|\()/i,   // ' or a=, ' and substring(
-    /['"`][\s)]*(?:(?:or|and|xor)\b|\|\||&&)[\s(]*(?:not\b[\s(]*)?(?:['"`]\w*['"`]|\d+)\s*(?:like|between|in|is)\b/i,  // ' or 'a' like
-    /['"`][\s)]*(?:(?:or|and|xor)\b|\|\||&&)[\s(]*(?:true|\d+)\s*(?:--|#|;|$)/i,    // ' or 1 --
-    /\b(?:or|and|xor)\b[\s(]*(?:not\b[\s(]*)?(['"`]?)(\w+)\1\s*(?:=|<=>|like\b)[\s(]*['"`]?\2\b/i,  // or 1=1, or 'a'='a
-    /\b(?:or|and|xor)\b[\s(]*\d+\s*(?:[=<>]|!=)+\s*\d+/i,   // or 2>1
-    /'[\s)]*;?\s*(?:--|#|\/\*)/, /"[\s)]*;?\s*(?:--|#)[\s-]*$/,     // admin'--
-    /\bunion\b\s*(?:all\b|distinct\b)?[\s(]*select\b/i,
-    /\bselect\s+(?:\*|@@|[\w.]+\()/i, /[;(]\s*select\b.{1,200}?\bfrom\b/i,
-    /\bselect\s+[\w.`"]+(?:\s*,\s*[\w.`"]+){0,50}\s+from\s+[\w.`"]+\s*(?:where\b|;|--)/i,
-    /\b(?:drop|truncate|alter|create)\s+(?:table|database|schema)\s+\S/i,
-    /\binsert\s+into\s+\S+\s*(?:\(|values\b|select\b)/i, /\bdelete\s+from\s+\S+\s*(?:where\b|;|--|$)/i,
-    /\bupdate\s+\S+\s+set\s+\S+\s*=/i,
-    /\b(?:sleep|pg_sleep)\s*\(\s*[\d.]+\s*\)/i, /\bbenchmark\s*\(\s*\d+\s*,/i, /\bwaitfor\s+(?:delay|time)\s*'/i,
-    /\b(?:extractvalue|updatexml|load_file)\s*\(/i, /\bxp_cmdshell\b/i, /\binto\s+(?:outfile|dumpfile)\b/i,
-    /\binformation_schema\s*\.|\bsqlite_master\b/i
-];
 
 function initSync(apiregistry) {
     const confFile = `${APPCONSTANTS.CONF_DIR}/inputoutput.json`;
@@ -53,9 +34,10 @@ function checkSecurity(apiregentry, url, req, _headers, _servObject, reason) {
 
     const reject = why => {reason.reason = `${why}, URL ${url}`; reason.code = 403; return false;}
     try {
-        const {body, raw} = _parseBody(req.data);
-        const sqlInjection = findSQLInjection([body, raw, [...new URL(url).searchParams]]);
-        if (sqlInjection) return reject(`SQL injection blocked, found in: ${JSON.stringify(sqlInjection.substring(0, 200))}`);
+        const {body, text} = _parseBody(req.data);
+        const found = (text === undefined ? sqlinjection.findSQLInjection(body, "body") : sqlinjection.findSQLInjectionInText(text, "body")) ||
+            _findSQLInjectionInQuery(url);
+        if (found) return reject(`SQL injection blocked, in ${JSON.stringify(found.field.substring(0, 200))}, rule ${found.rule}`);
 
         if (apiregentry.query.notRESTAPI) return true;  // the schemas describe JSON only
         const route = APIREGISTRY.getAPIConf(url).route, inputoutput = CLUSTER_MEMORY.get(INPUTOUTPUT_DISTM_KEY)?.[route];
@@ -69,36 +51,16 @@ function checkSecurity(apiregentry, url, req, _headers, _servObject, reason) {
 const _hasSchema = inputoutput => schemavalidator.getBodySchema(inputoutput?.inputdata) !== undefined;
 const _needsSchema = query => !query.notRESTAPI && query.noSchema?.toLowerCase() != "true";
 
+function _findSQLInjectionInQuery(url) {
+    for (const [key, value] of new URL(url).searchParams) {
+        const found = sqlinjection.findSQLInjection({[key]: value}, "query"); if (found) return found; }
+}
+
 /** The body is only decoded for some content types, so decode it here if needed, else it would skip the checks */
 function _parseBody(data) {
     if (!(Buffer.isBuffer(data) || typeof data == "string")) return {body: data};
-    const raw = data.toString("utf8");
-    try {return {body: JSON.parse(raw), raw};} catch (err) {return {body: raw};}
+    const text = data.toString("utf8");
+    try {return {body: JSON.parse(text), text};} catch (err) {return {body: text, text};}
 }
 
-/** @return The first string, in the keys or values of the given data, with SQL injection. Undefined if none. */
-function findSQLInjection(data) {
-    if (typeof data == "string") return [data, _decode(data)].some(text => {
-        const sql = _normalize(text); return SQL_INJECTION_PATTERNS.some(pattern => pattern.test(sql)); }) ? data : undefined;
-    if (data && typeof data == "object") for (const [key, value] of Object.entries(data)) {
-        const found = findSQLInjection(key) ?? findSQLInjection(value); if (found !== undefined) return found;
-    }
-}
-
-/** Undoes URL (upto twice) and HTML / XML encoding */
-function _decode(text) {
-    const decodeURL = encoded => encoded.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-    return decodeURL(decodeURL(text.replace(/\+/g, " "))).replace(/&#x0*([0-9a-f]{1,2});/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-        .replace(/&#0*(\d{1,3});/g, (_, code) => String.fromCharCode(code)).replace(/&apos;/gi, "'").replace(/&quot;/gi, '"')
-        .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">");
-}
-
-/** Removes the tricks used to hide SQL - full width characters, inline comments and odd whitespace */
-function _normalize(text) {
-    let sql = text.normalize("NFKC").replace(/\/\*!\d*/g, " "), start, end; const parts = [];
-    while ((start = sql.indexOf("/*")) != -1 && (end = sql.indexOf("*/", start+2)) != -1) {
-        parts.push(sql.substring(0, start)); sql = sql.substring(end+2); }
-    return [...parts, sql].join(" ").replace(/\*\//g, " ").replace(/[\s\0]+/g, " ");
-}
-
-module.exports = {initSync, checkSecurity, findSQLInjection};
+module.exports = {initSync, checkSecurity};
