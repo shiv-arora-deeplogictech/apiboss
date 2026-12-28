@@ -42,11 +42,13 @@ function checkSecurity(apiregentry, url, req, headers, servObject, reason) {
     if (!apikeychecker.checkSecurity(apiregentry, url, req, headers, servObject)) return false; // bad key
 
     const keysExpected = apiregentry.query.keys ? ((Array.isArray(apiregentry.query.keys) ? apiregentry.query.keys : [apiregentry.query.keys])) : [];
-    if (!keysExpected.length) return true;   // an API without keys can't have a ratelimit
 
     // use the key which was accepted, else a junk x-api-key plus a valid org_monkshu_apikey skips the limits
     const allowedKeys = keysExpected.flatMap(keys => keys.split(","));
-    const key = [headers["x-api-key"], headers["org_monkshu_apikey"]].find(keyThis => allowedKeys.includes(keyThis));
+    const key = !keysExpected.length ? apiregentry.query.ratelimitkey :    // APIs without keys can name the limit to use
+        [headers["x-api-key"], headers["org_monkshu_apikey"]].find(keyThis => allowedKeys.includes(keyThis));
+
+    if (!key) return true;  // no key, so no ratelimit
 
     const rateLimits = CLUSTER_MEMORY.get(RATELIMIT_DISTM_KEY)[key];
     if (!rateLimits) return true; // no SLA for this API Key
