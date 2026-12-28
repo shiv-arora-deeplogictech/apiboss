@@ -8,7 +8,7 @@
     "/apps/apiboss/admin/addAdmin": "/apis/login.js?needsToken=admin&keys=jfiouf90iejw9ri32fewji910idj2fkvjdskljkeqjf",
     "/apps/apiboss/admin/blacklistip": "/apis/blacklistip.js?needsToken=admin&keys=jfiouf90iejw9ri32fewji910idj2fkvjdskljkeqjf",
     "/apps/apiboss/admin/whitelistip": "/apis/whitelistip.js?needsToken=admin&keys=jfiouf90iejw9ri32fewji910idj2fkvjdskljkeqjf",
-    
+    "/apps/apiboss/admin/updateconf": "/apis/updateconf.js?needsToken=admin&keys=jfiouf90iejw9ri32fewji910idj2fkvjdskljkeqjf",
     "/apps/apiboss/echo": "/apis/echo.js?needsToken=false",
     "/apps/apiboss/genjwttoken": "/apis/genjwttoken.js?needsToken=false&addsToken=sub:access,tokenflag:{{{data.result}}}&keys=jfiouf90iejw9ri32fewji910idj2fkvjdskljkeqjf",
     "/apps/apiboss/echoSecure": "/apis/echo.js?needsToken=access,admin&keys=jfiouf90iejw9ri32fewji910idj2fkvjdskljkeqjf",
