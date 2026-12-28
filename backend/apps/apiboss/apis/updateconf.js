@@ -11,6 +11,7 @@
  const INPUTOUTPUT_DISTM_KEY = "__org_monkshu_apiboss_inputoutput";
  const API_REG_DISTM_KEY = "__org_monkshu_apiregistry_key";
  const apiregistry = require(`${CONSTANTS.LIBDIR}/apiregistry.js`);
+ const schemavalidator = require(`${__dirname}/../lib/schemavalidator.js`);
 
 
 let updateChain = Promise.resolve();    // serializes updates, else concurrent requests interleave the read-modify-write of the conf files
@@ -18,6 +19,9 @@ let updateChain = Promise.resolve();    // serializes updates, else concurrent r
 exports.doService = async jsonReq => {
     if (!validateRequest(jsonReq)) { LOG.error(`Bad API list request ${jsonReq ? JSON.stringify(jsonReq) : "null"}.`); return { data: CONSTANTS.FALSE_RESULT }; }
     else{
+        const reason = _findSchemaProblem(jsonReq.data.data);  // check first, so a bad request changes nothing
+        if (reason) { LOG.error(`Configuration not updated, ${reason}`); return { data: { ...CONSTANTS.FALSE_RESULT, reason } }; }
+
         const result = updateChain = updateChain.catch(_=>{}).then(async _ => {
             await _generateRateLimit(jsonReq);
             await _generateHttpBasicAuth(jsonReq);
@@ -26,6 +30,20 @@ exports.doService = async jsonReq => {
             return {data: {result: true}}
         });
         return result;
+    }
+}
+
+/** @return Why the input schemas in the request can't be saved. Undefined if there is no problem. */
+function _findSchemaProblem(req) {
+    for (const [path, {inputdata}] of Object.entries(req[1]?.inputoutput || {})) {
+        if (schemavalidator.getBodySchema(inputdata) === undefined) continue;
+        const error = schemavalidator.findErrorInSchema(inputdata);
+        if (error) return `the input schema of ${path} is not valid: ${error}`;
+    }
+    for (const [path, api] of Object.entries(req[2]?.apiregistrydata || {})) {
+        if (api.isrestapi !== "YES" || api.noSchema == "YES") continue;
+        const {inputdata} = req[1]?.inputoutput?.[path] || CLUSTER_MEMORY.get(INPUTOUTPUT_DISTM_KEY)?.[path] || {};
+        if (schemavalidator.getBodySchema(inputdata) === undefined) return `${path} has no input schema. Add one, or set noSchema to YES to run it without one`;
     }
 }
 
@@ -106,6 +124,7 @@ async function _writeApiRegistry (req) {
     for(let key in req[2].apiregistrydata) {
         let value = '?';
         if(req[2].apiregistrydata[key].isrestapi !== "YES") value+= `&notRESTAPI=true`
+        if(req[2].apiregistrydata[key].noSchema == "YES") value+= `&noSchema=true`
         if(req[2].apiregistrydata[key].needsToken == "YES") value+= `&needsToken=${req[2].apiregistrydata[key].jwtsubject}`
         if(req[2].apiregistrydata[key].needsBasicAuth !== "NO") value+= `&needsBasicAuth=true`
         if(req[2].apiregistrydata[key].addsToken !== "NO") value+= `&addsToken=sub:${req[2].apiregistrydata[key].tokensubject}`
